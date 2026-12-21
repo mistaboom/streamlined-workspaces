@@ -1,6 +1,6 @@
 # Streamlined Workspaces
 
-Launch apps where you choose. Swipe to an empty workspace to open Activities.
+Launch apps where you choose. Swipe to an empty workspace to open Activities, then swipe back to return to your windows.
 
 Streamlined Workspaces keeps an empty workspace to the left of your windows. GNOME supplies the empty workspace on the right. Tested on Debian 13 with GNOME Shell 48.7 on Wayland.
 
@@ -14,7 +14,11 @@ The top-left indicator shows GNOME’s stretched pill for the workspace you’re
 
 GNOME Shell launchers share the same placement logic across apps. For example, drag an app icon onto a workspace thumbnail in Activities to launch it there. The extension remembers each launch workspace for up to 60 seconds, even if its number changes. When it matches a new window to its launch, it also prevents a late Wayland activation token from switching you back after you leave. If two requests for the same running app target different workspaces and their windows have no token or process ID that distinguishes them, GNOME handles their placement.
 
-On the desktop with dynamic workspaces, swipe horizontally with three fingers toward an empty workspace to preview Activities. Hold your fingers still to pause the preview, or slide back to unwind it. Finish the swipe on the empty workspace and Activities opens there, just like one swipe up. If you return to your starting workspace, finish on an occupied workspace, or a window lands on the destination before the switch finishes, you stay on the desktop. With workspaces on all displays, both animated and instantaneous switches finish on the native destination. If workspaces are on the primary display only and you change which display is primary during a swipe, you stay on the workspace where you started. If you have already lifted your fingers, GNOME finishes the switch.
+On the desktop with dynamic workspaces, swipe horizontally with three fingers toward an empty workspace to preview Activities. Hold your fingers still to pause the preview, or slide back to unwind it. Finish the swipe on the empty workspace and Activities opens there, just like one swipe up. If you return to your starting workspace, finish on an occupied workspace, or a window lands on the destination before the switch finishes, you stay on the desktop.
+
+Once Activities opens on the empty workspace, start a new three-finger swipe back to zoom into the workspace you just left. The zoom follows your fingers. A fast flick stops at your original workspace. If you change your mind, slide back to the empty workspace to stay in Activities. Opening Activities yourself keeps GNOME’s usual workspace browsing.
+
+With workspaces on all displays, both animated and instantaneous switches finish on the native destination. If workspaces are on the primary display only and you change which display is primary during a swipe, you stay on the workspace where you started. If you have already lifted your fingers, GNOME finishes the switch.
 
 With Quick Settings (including an expanded tile) or the calendar open, start a three-finger touchpad swipe to close the menu. The same swipe continues through GNOME, so you can switch workspaces in one motion.
 
@@ -59,6 +63,8 @@ gnome-extensions pack --force --extra-source=COPYING --extra-source=launches.js 
 ## Check a swipe
 
 With dynamic workspaces enabled, start on a workspace with a window. Swipe partway toward an empty neighbor and pause with three fingers on the touchpad. The Activities preview should hold its position. Slide back and release on your starting workspace to return to the desktop. Repeat the swipe and finish on the empty workspace to enter Activities.
+
+From there, start a new three-finger swipe back toward your windows. Pause halfway and check that the zoom holds still. Reverse and release on the empty workspace, then flick back quickly. Your original workspace should fill the screen and accept input immediately. Repeat at the other edge and try several quick round trips. Open Activities with Super and check that a horizontal swipe stays in Activities.
 
 To check window stacking, open two overlapping windows on one workspace and a window on its neighbor. Start swiping toward the occupied neighbor and hold. While it is held, have another window open on that workspace and raise one of the original windows. The original window previews should restack in the same order as their windows. A newly opened window appears when the swipe finishes.
 

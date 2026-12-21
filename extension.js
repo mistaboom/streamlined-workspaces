@@ -8,6 +8,7 @@ import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extension
 import {TransientSignalHolder} from 'resource:///org/gnome/shell/misc/signalTracker.js';
 import {PopupAnimation} from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {Workspace} from 'resource:///org/gnome/shell/ui/workspace.js';
 import {MonitorGroup, WorkspaceGroup} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js';
 import {WorkspacesDisplay} from 'resource:///org/gnome/shell/ui/workspacesView.js';
 
@@ -226,9 +227,27 @@ function restoreLoginOverview(launches, holder) {
         }, startup);
 }
 
+// A new window can cancel the preview before Mutter gives it an actor.
+// Shell 48 retries on idle, even if the view has already been destroyed.
+// Keep the same retry, but tie its lifetime to the workspace view.
+function guardWindowPreview(original) {
+    return function (window) {
+        if (window.get_compositor_private())
+            return original.call(this, window);
+
+        const id = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            this.disconnect(destroyId);
+            if (window.get_compositor_private() && window.get_workspace() === this.metaWorkspace)
+                original.call(this, window);
+            return GLib.SOURCE_REMOVE;
+        });
+        const destroyId = this.connect('destroy', () => GLib.source_remove(id));
+    };
+}
+
 // Let the desktop swipe drive Shell's window picker without taking its input
 // grab. Emitting overview::showing before landing would cancel that swipe.
-function previewActivities(hooks, holder) {
+function previewActivities(holder) {
     const {overview, layoutManager} = Main;
     const controls = overview._overview.controls;
     const display = controls._workspacesDisplay;
@@ -256,14 +275,6 @@ function previewActivities(hooks, holder) {
         }
     }
 
-    // Super can request a state shift directly while the picker is moving.
-    for (const method of ['prepareToEnterOverview', '_shiftState']) {
-        hooks.overrideMethod(Object.getPrototypeOf(controls), method, original =>
-            function (...args) {
-                cancel();
-                return original.apply(this, args);
-            });
-    }
     holder.connect('destroy', cancel);
 
     function update(monitors, progress) {
@@ -313,12 +324,141 @@ function previewActivities(hooks, holder) {
     return {update, cancel, finish};
 }
 
+// Only the picker opened by the outward swipe has a return destination.
+// Follow its own scroll adjustment through release, including interrupted
+// snaps. A separate zoom animation would drift from the workspace strip.
+function watchReturnSwipe(hooks, resumeCheck, holder) {
+    const {overview} = Main;
+    const controls = overview._overview.controls;
+    const display = controls._workspacesDisplay;
+    const scroll = display._scrollAdjustment;
+    const state = controls._stateAdjustment;
+    let signals = null;
+    let finish = null;
+
+    const cancel = () => signals?.destroy();
+    hooks.overrideMethod(WorkspacesDisplay.prototype, '_endTouchGesture', original =>
+        function () {
+            original.call(this);
+            // Shell activates the destination just before this callback,
+            // even for a zero-duration snap.
+            finish?.();
+            resumeCheck();
+        });
+
+    function remember(origin, edge) {
+        cancel();
+        if (!overview.visibleTarget || workspaceIsEmpty(origin))
+            return;
+
+        let tracking = false;
+        function restore() {
+            if (!tracking)
+                return;
+            tracking = false;
+            if (overview.visibleTarget && !state.get_transition('value'))
+                controls.gestureProgress(1);
+            state.gestureInProgress = false;
+        }
+
+        signals = new TransientSignalHolder(holder);
+        signals.connect('destroy', () => {
+            signals = null;
+            finish = null;
+            restore();
+        });
+        overview.connectObject('hiding', cancel, signals);
+        controls._searchController.connectObject('notify::search-active', cancel, signals);
+        controls.dash.showAppsButton.connectObject('notify::checked', cancel, signals);
+        global.workspace_manager.connectObject('active-workspace-changed', () => {
+            if (!tracking || !origin.active || scroll.value !== origin.index())
+                cancel();
+        }, signals);
+        const checkWindows = () => {
+            if (workspaceIsEmpty(origin) || !workspaceIsEmpty(edge))
+                cancel();
+        };
+        origin.connectObject('window-removed', checkWindows, signals);
+        edge.connectObject('window-added', checkWindows, signals);
+
+        display._swipeTracker.connectObject('begin', (tracker, monitor) => {
+            if (display._workspacesOnlyOnPrimary && monitor !== display._primaryIndex)
+                return;
+            const event = Clutter.get_current_event();
+            if (!display._gestureActive || !edge.active ||
+                event?.type() !== Clutter.EventType.TOUCHPAD_SWIPE ||
+                event.get_touchpad_gesture_finger_count() !== 3 ||
+                !Meta.prefs_get_dynamic_workspaces() || state.get_transition('value') ||
+                (!tracking && (state.gestureInProgress || state.value !== 1))) {
+                cancel();
+                return;
+            }
+            // endTouchGesture eases to the already selected index. If the next
+            // swipe starts immediately, that ease can overwrite new input.
+            scroll.remove_transition('value');
+
+            // Overlapping windows may still be arranging themselves in the
+            // picker. Let the gesture position them right up to the last frame.
+            const index = origin.index();
+            for (const group of display._workspacesViews) {
+                const view = group._workspacesView ?? group;
+                const workspace = view._workspaces?.[index] ?? view._workspace;
+                for (const preview of workspace?._windows ?? [])
+                    preview.remove_transition('allocation');
+            }
+
+            // Activities normally projects fast flicks across several spaces.
+            // Stop at the original desktop, even when grabbing a moving snap.
+            // Keep Shell's distance, velocity history and all stops on this side.
+            const first = edge.index() < index ? 0 : index;
+            const last = edge.index() < index ? index : global.workspace_manager.n_workspaces - 1;
+            const points = Array.from({length: last - first + 1}, (_, i) => first + i);
+            tracker.confirmSwipe(tracker.distance, points, scroll.value, Math.round(scroll.value));
+            tracking = true;
+            state.gestureInProgress = true;
+        }, signals);
+        scroll.connectObject('notify::value', () => {
+            if (tracking)
+                controls.gestureProgress(Math.min(1, Math.abs(scroll.value - origin.index())));
+        }, signals);
+
+        finish = () => {
+            if (!tracking)
+                return;
+            if (overview.visibleTarget && origin.active && Meta.prefs_get_dynamic_workspaces() &&
+                !workspaceIsEmpty(origin) && workspaceIsEmpty(edge)) {
+                tracking = false;
+                cancel();
+                overview._gestureEnd(null, 0, 0);
+            } else if (edge.active) {
+                restore();
+            } else {
+                cancel();
+            }
+        };
+    }
+
+    return {remember, cancel};
+}
+
 function watchWorkspaceSwitches(hooks, resumeCheck, holder) {
     const animation = Main.wm._workspaceAnimation;
     const controller = Object.getPrototypeOf(animation);
-    const preview = previewActivities(hooks, holder);
+    const preview = previewActivities(holder);
+    const returnSwipe = watchReturnSwipe(hooks, resumeCheck, holder);
     let swipeSignals = null;
     let landing = null;
+
+    // A vertical gesture or Super can take over either preview.
+    const controls = Main.overview._overview.controls;
+    for (const method of ['gestureBegin', 'prepareToEnterOverview', '_shiftState']) {
+        hooks.overrideMethod(Object.getPrototypeOf(controls), method, original =>
+            function (...args) {
+                preview.cancel();
+                returnSwipe.cancel();
+                return original.apply(this, args);
+            });
+    }
 
     function stopTracking() {
         swipeSignals?.destroy();
@@ -338,6 +478,9 @@ function watchWorkspaceSwitches(hooks, resumeCheck, holder) {
             preview.cancel();
             return;
         }
+
+        // A just-finished Activities swipe can still be easing this adjustment.
+        controls._workspacesDisplay._scrollAdjustment.remove_transition('value');
 
         // The picker pans with the primary group's workspace adjustment. After
         // release each monitor animates on its own clock, so use the same group
@@ -395,6 +538,7 @@ function watchWorkspaceSwitches(hooks, resumeCheck, holder) {
     Main.layoutManager.connectObject('monitors-changed', () => {
         stopTracking();
         preview.cancel();
+        returnSwipe.cancel();
         syncMonitorGroups();
     }, holder);
     global.stage.connectObject('notify::is-grabbed', () => {
@@ -426,12 +570,12 @@ function watchWorkspaceSwitches(hooks, resumeCheck, holder) {
                 event?.type() === Clutter.EventType.TOUCHPAD_SWIPE &&
                 event.get_gesture_phase() === Clutter.TouchpadGesturePhase.END &&
                 event.get_touchpad_gesture_finger_count() === 3)
-                landing = target;
+                landing = {target, origin: global.workspace_manager.get_active_workspace()};
             return target;
         });
     hooks.overrideMethod(controller, '_finishWorkspaceSwitch', original =>
         function (switchData) {
-            const target = landing;
+            const {target, origin} = landing ?? {};
             landing = null;
             stopTracking();
             // A window may have arrived while the desktop was snapping into place.
@@ -441,8 +585,10 @@ function watchWorkspaceSwitches(hooks, resumeCheck, holder) {
             if (!open)
                 preview.cancel();
             original.call(this, switchData);
-            if (open)
+            if (open) {
                 preview.finish();
+                returnSwipe.remember(origin, target);
+            }
             resumeCheck();
         });
 }
@@ -503,6 +649,7 @@ export default class StreamlinedWorkspaces extends Extension {
             });
         this._hooks.overrideMethod(WorkspaceGroup.prototype, '_syncStacking',
             () => restackClones);
+        this._hooks.overrideMethod(Workspace.prototype, '_doAddWindow', guardWindowPreview);
         this._reordered = global.workspace_manager.connect('workspaces-reordered',
             () => tracker._queueCheckWorkspaces());
         watchPanelMenus(this._signals);
@@ -515,11 +662,6 @@ export default class StreamlinedWorkspaces extends Extension {
             }
         };
         watchWorkspaceSwitches(this._hooks, resumeCheck, this._signals);
-        this._hooks.overrideMethod(WorkspacesDisplay.prototype, '_endTouchGesture', original =>
-            function () {
-                original.call(this);
-                resumeCheck();
-            });
         Main.overview._overview?.controls._workspacesDisplay.connectObject(
             'notify::mapped', resumeCheck, this._signals);
         this._queueFreshCheck();
