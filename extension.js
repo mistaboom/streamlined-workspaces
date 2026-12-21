@@ -227,9 +227,12 @@ function restoreLoginOverview(launches, holder) {
         }, startup);
 }
 
-function watchLastWindow(launches, holder) {
-    // Match the windows in the picker, excluding those pinned to every workspace.
-    const isAppWindow = window => !window.skip_taskbar && !window.is_on_all_workspaces();
+// Match the windows in the picker, excluding those pinned to every workspace.
+function isAppWindow(window) {
+    return !window.skip_taskbar && !window.is_on_all_workspaces();
+}
+
+function watchLastWindow(launches, returnSwipe, holder) {
     const canOpen = (workspace, closing = null) =>
         workspace?.active && Main.actionMode === Shell.ActionMode.NORMAL &&
         !Main.layoutManager._startingUp && !Main.overview.visible &&
@@ -266,8 +269,10 @@ function watchLastWindow(launches, holder) {
             let id = laters.add(Meta.LaterType.BEFORE_REDRAW, () => {
                 id = 0;
                 pending.destroy();
-                if (canOpen(workspace))
+                if (canOpen(workspace)) {
                     Main.overview.show();
+                    returnSwipe.remember(workspace);
+                }
                 return GLib.SOURCE_REMOVE;
             });
             pending.connect('destroy', () => {
@@ -377,8 +382,24 @@ function previewActivities(holder) {
     return {update, cancel, finish};
 }
 
-// Only the picker opened by the outward swipe has a return destination.
-// Follow its own scroll adjustment through release, including interrupted
+// After a close there is no single origin. Keep the nearest occupied
+// workspace on each side, including across gaps in a fixed layout.
+function nearbyDesktops(source) {
+    const manager = global.workspace_manager;
+    const targets = [];
+    for (const step of [-1, 1]) {
+        for (let i = source.index() + step; i >= 0 && i < manager.n_workspaces; i += step) {
+            const workspace = manager.get_workspace_by_index(i);
+            if (workspace.list_windows().some(isAppWindow)) {
+                targets.push(workspace);
+                break;
+            }
+        }
+    }
+    return targets;
+}
+
+// Follow the picker's scroll adjustment through release, including interrupted
 // snaps. A separate zoom animation would drift from the workspace strip.
 function watchReturnSwipe(hooks, resumeCheck, holder) {
     const {overview} = Main;
@@ -399,16 +420,20 @@ function watchReturnSwipe(hooks, resumeCheck, holder) {
             resumeCheck();
         });
 
-    function remember(origin, edge) {
+    function remember(source, origin = null) {
         cancel();
-        if (!overview.visibleTarget || workspaceIsEmpty(origin))
+        if (!overview.visibleTarget || (origin && workspaceIsEmpty(origin)))
             return;
 
-        let tracking = false;
+        const empty = origin ? workspaceIsEmpty : ws => !ws.list_windows().some(isAppWindow);
+        let targets = [];
+        let tracking = null;
+        let entering = !origin && overview.animationInProgress;
         function restore() {
             if (!tracking)
                 return;
-            tracking = false;
+            tracking.destroy();
+            tracking = null;
             if (overview.visibleTarget && !state.get_transition('value'))
                 controls.gestureProgress(1);
             state.gestureInProgress = false;
@@ -424,66 +449,124 @@ function watchReturnSwipe(hooks, resumeCheck, holder) {
         controls._searchController.connectObject('notify::search-active', cancel, signals);
         controls.dash.showAppsButton.connectObject('notify::checked', cancel, signals);
         global.workspace_manager.connectObject('active-workspace-changed', () => {
-            if (!tracking || !origin.active || scroll.value !== origin.index())
+            if (source.active)
+                return;
+            if (!tracking || !targets.some(ws => ws.active && scroll.value === ws.index()))
                 cancel();
         }, signals);
-        const checkWindows = () => {
-            if (workspaceIsEmpty(origin) || !workspaceIsEmpty(edge))
-                cancel();
-        };
-        origin.connectObject('window-removed', checkWindows, signals);
-        edge.connectObject('window-added', checkWindows, signals);
+        if (origin) {
+            const checkWindows = () => {
+                if (empty(origin) || !empty(source))
+                    cancel();
+            };
+            origin.connectObject('window-removed', checkWindows, signals);
+            source.connectObject('window-added', checkWindows, signals);
+        }
+
+        function startTracking() {
+            // New windows can briefly belong to the active workspace before
+            // launch placement. Resolve both sides at the start of the swipe.
+            targets = origin ? [origin] : nearbyDesktops(source);
+            if (!targets.length)
+                return;
+            tracking = new TransientSignalHolder(signals);
+            if (origin)
+                return;
+
+            for (const target of targets) {
+                target.connectObject('window-removed', () => {
+                    if (empty(target)) {
+                        targets = targets.filter(ws => ws !== target);
+                        updateZoom();
+                    }
+                }, tracking);
+            }
+        }
 
         display._swipeTracker.connectObject('begin', (tracker, monitor) => {
             if (display._workspacesOnlyOnPrimary && monitor !== display._primaryIndex)
                 return;
             const event = Clutter.get_current_event();
-            if (!display._gestureActive || !edge.active ||
+            if (!display._gestureActive || !source.active || (!tracking && !empty(source)) ||
                 event?.type() !== Clutter.EventType.TOUCHPAD_SWIPE ||
                 event.get_touchpad_gesture_finger_count() !== 3 ||
-                !Meta.prefs_get_dynamic_workspaces() || state.get_transition('value') ||
-                (!tracking && (state.gestureInProgress || state.value !== 1))) {
+                (origin && !Meta.prefs_get_dynamic_workspaces()) ||
+                (!entering && state.get_transition('value')) ||
+                (!tracking && (state.gestureInProgress || (!entering && state.value !== 1)))) {
                 cancel();
                 return;
             }
+
+            // Regrabbing an unfinished snap keeps the same targets.
+            if (!tracking)
+                startTracking();
+            if (!tracking)
+                return;
+
             // endTouchGesture eases to the already selected index. If the next
             // swipe starts immediately, that ease can overwrite new input.
             scroll.remove_transition('value');
 
-            // Overlapping windows may still be arranging themselves in the
-            // picker. Let the gesture position them right up to the last frame.
-            const index = origin.index();
-            for (const group of display._workspacesViews) {
-                const view = group._workspacesView ?? group;
-                const workspace = view._workspaces?.[index] ?? view._workspace;
-                for (const preview of workspace?._windows ?? [])
-                    preview.remove_transition('allocation');
+            // Keep Shell's velocity history and intermediate stops, but don't
+            // let a fast flick project beyond a desktop we can zoom into.
+            let first = 0;
+            let last = global.workspace_manager.n_workspaces - 1;
+            for (const target of targets) {
+                const index = target.index();
+                if (index < source.index())
+                    first = index;
+                else
+                    last = index;
+
+                // Overlapping windows may still be arranging themselves.
+                for (const group of display._workspacesViews) {
+                    const view = group._workspacesView ?? group;
+                    const workspace = view._workspaces?.[index] ?? view._workspace;
+                    for (const preview of workspace?._windows ?? [])
+                        preview.remove_transition('allocation');
+                }
             }
 
-            // Activities normally projects fast flicks across several spaces.
-            // Stop at the original desktop, even when grabbing a moving snap.
-            // Keep Shell's distance, velocity history and all stops on this side.
-            const first = edge.index() < index ? 0 : index;
-            const last = edge.index() < index ? index : global.workspace_manager.n_workspaces - 1;
             const points = Array.from({length: last - first + 1}, (_, i) => first + i);
             tracker.confirmSwipe(tracker.distance, points, scroll.value, Math.round(scroll.value));
-            tracking = true;
             state.gestureInProgress = true;
         }, signals);
-        scroll.connectObject('notify::value', () => {
-            if (tracking)
-                controls.gestureProgress(Math.min(1, Math.abs(scroll.value - origin.index())));
-        }, signals);
+        function updateZoom() {
+            if (!tracking)
+                return;
+            let zoom = 1;
+            for (const target of targets)
+                zoom = Math.min(zoom, Math.abs(scroll.value - target.index()));
+            // A quick swipe can catch the native opening animation. Hand off
+            // where the two scales meet, without jumping to the full picker.
+            if (entering) {
+                if (state.value < zoom)
+                    return;
+                entering = false;
+                state.remove_transition('value');
+            }
+            controls.gestureProgress(zoom);
+        }
+        scroll.connectObject('notify::value', updateZoom, signals);
+        if (entering) {
+            overview.connectObject('shown', () => { entering = false; }, signals);
+            state.connectObject('notify::value', () => {
+                if (entering)
+                    updateZoom();
+            }, signals);
+        }
 
         finish = () => {
             if (!tracking)
                 return;
-            if (overview.visibleTarget && origin.active && Meta.prefs_get_dynamic_workspaces() &&
-                !workspaceIsEmpty(origin) && workspaceIsEmpty(edge)) {
-                tracking = false;
+            // A window arriving behind a post-close swipe shouldn't undo
+            // the zoom once the user has reached an occupied desktop.
+            if (overview.visibleTarget && targets.some(ws => ws.active && !empty(ws)) &&
+                (!origin || (Meta.prefs_get_dynamic_workspaces() && empty(source)))) {
+                tracking = null;
                 cancel();
                 overview._gestureEnd(null, 0, 0);
-            } else if (edge.active) {
+            } else if (source.active) {
                 restore();
             } else {
                 cancel();
@@ -494,11 +577,10 @@ function watchReturnSwipe(hooks, resumeCheck, holder) {
     return {remember, cancel};
 }
 
-function watchWorkspaceSwitches(hooks, resumeCheck, holder) {
+function watchWorkspaceSwitches(hooks, returnSwipe, resumeCheck, holder) {
     const animation = Main.wm._workspaceAnimation;
     const controller = Object.getPrototypeOf(animation);
     const preview = previewActivities(holder);
-    const returnSwipe = watchReturnSwipe(hooks, resumeCheck, holder);
     let swipeSignals = null;
     let landing = null;
 
@@ -640,7 +722,7 @@ function watchWorkspaceSwitches(hooks, resumeCheck, holder) {
             original.call(this, switchData);
             if (open) {
                 preview.finish();
-                returnSwipe.remember(origin, target);
+                returnSwipe.remember(target, origin);
             }
             resumeCheck();
         });
@@ -707,7 +789,6 @@ export default class StreamlinedWorkspaces extends Extension {
             () => tracker._queueCheckWorkspaces());
         watchPanelMenus(this._signals);
         restoreLoginOverview(this._launches, this._signals);
-        watchLastWindow(this._launches, this._signals);
 
         const resumeCheck = () => {
             if (this._deferredCheck) {
@@ -715,7 +796,9 @@ export default class StreamlinedWorkspaces extends Extension {
                 tracker._queueCheckWorkspaces();
             }
         };
-        watchWorkspaceSwitches(this._hooks, resumeCheck, this._signals);
+        const returnSwipe = watchReturnSwipe(this._hooks, resumeCheck, this._signals);
+        watchLastWindow(this._launches, returnSwipe, this._signals);
+        watchWorkspaceSwitches(this._hooks, returnSwipe, resumeCheck, this._signals);
         Main.overview._overview?.controls._workspacesDisplay.connectObject(
             'notify::mapped', resumeCheck, this._signals);
         this._queueFreshCheck();

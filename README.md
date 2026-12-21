@@ -8,7 +8,9 @@ I maintain this extension on GitHub for the GNOME Shell version I use on Debian.
 
 On a fresh login with dynamic workspaces, GNOME opens the Activities Overview on one empty workspace. The desktop preview shrinks and the Dash shows your favorite apps, just like one three-finger swipe up. If GNOME rearranges the displays during login, the extension restores that view on the primary display when the empty session is ready. A swipe in either direction stays there. Launch an app from Activities and an empty workspace appears on each side while the app starts. You can swipe away and launch another app. Each new window opens on the workspace where you launched it when GNOME can identify its launch. An outward swipe stops at an empty edge. Launch an app there and a new empty workspace appears beyond it.
 
-Close the last app window on your current workspace and Activities opens there, just like one three-finger swipe up. This works with both dynamic and fixed workspaces. Minimized windows still count. Windows pinned to all workspaces don’t. Moving a window or closing one on a different workspace leaves your view alone. If you switch away or another app is opening there, Activities stays out of the way.
+Close the last app window on your current workspace and Activities opens there, just like one three-finger swipe up. Swipe horizontally with three fingers toward a workspace with windows to zoom back into the desktop. A fast flick stops at the first occupied workspace in that direction. Slide back before releasing to stay in Activities. Your windows keep their sizes.
+
+This works with both dynamic and fixed workspaces. Minimized windows still count. Windows pinned to all workspaces don’t. Moving a window or closing one on a different workspace leaves your view alone. If you switch away or the extension is tracking a new app launch there, Activities stays out of the way.
 
 With dynamic workspaces, an empty workspace between two occupied ones stays selected until you leave. Once all windows are closed and no launches are pending, only the selected workspace remains. Fixed-workspace mode uses GNOME’s normal layout.
 
