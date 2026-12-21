@@ -82,7 +82,7 @@ def sync_layout(owner, greeter):
 
 def update(owner, greeter):
     payload = {name: (HERE.parent / name).read_bytes() for name in (
-        "COPYING", "greeter.js", "launches.js", "extension.js", "metadata.json")}
+        "COPYING", "greeter.js", "launches.js", "extension.js", "metadata.json", "stylesheet.css")}
     helper = (HERE / "sync-monitors").read_bytes()
     configure = (HERE / "configure-greeter.py").read_text()
     targets = {}

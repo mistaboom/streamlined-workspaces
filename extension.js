@@ -10,6 +10,7 @@ import {PopupAnimation} from 'resource:///org/gnome/shell/ui/boxpointer.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Workspace} from 'resource:///org/gnome/shell/ui/workspace.js';
 import {MonitorGroup, WorkspaceGroup} from 'resource:///org/gnome/shell/ui/workspaceAnimation.js';
+import {ThumbnailsBox} from 'resource:///org/gnome/shell/ui/workspaceThumbnail.js';
 import {WorkspacesDisplay} from 'resource:///org/gnome/shell/ui/workspacesView.js';
 
 import {watchLoginChooser} from './greeter.js';
@@ -311,6 +312,37 @@ function guardWindowPreview(original) {
 function thumbnailStrips(controls) {
     const views = controls._workspacesDisplay._workspacesViews;
     return [controls._thumbnailsBox, ...views.map(view => view._thumbnails)].filter(Boolean);
+}
+
+// Shell interpolates the two edges separately. Single-precision rounding
+// can turn a 61px outline into 61.000004px, growing its Cairo texture by
+// one pixel. Preserve the fractional position but keep the width exact.
+const ThumbnailWidth = GObject.registerClass(
+class StreamlinedThumbnailWidth extends Clutter.Constraint {
+    vfunc_update_allocation(_actor, frame) {
+        frame.x1 = frame.x2 - Math.round(frame.get_width());
+    }
+});
+
+function watchThumbnailWidths(hooks, holder) {
+    const attached = new WeakSet();
+    function attach(box) {
+        const indicator = box._indicator;
+        if (attached.has(indicator))
+            return;
+        attached.add(indicator);
+        const constraint = new ThumbnailWidth();
+        indicator.add_constraint(constraint);
+        holder.connectObject('destroy', () => indicator.remove_constraint(constraint), indicator);
+    }
+
+    hooks.overrideMethod(ThumbnailsBox.prototype, '_createThumbnails', original =>
+        function () {
+            attach(this);
+            return original.call(this);
+        });
+    for (const box of thumbnailStrips(Main.overview._overview.controls))
+        attach(box);
 }
 
 function revealThumbnails(box, state, owner) {
@@ -847,6 +879,7 @@ export default class StreamlinedWorkspaces extends Extension {
         this._reordered = global.workspace_manager.connect('workspaces-reordered',
             () => tracker._queueCheckWorkspaces());
         watchPanelMenus(this._signals);
+        watchThumbnailWidths(this._hooks, this._signals);
         restoreLoginOverview(this._launches, this._signals);
 
         const resumeCheck = () => {

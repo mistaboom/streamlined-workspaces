@@ -1,0 +1,8 @@
+/* A transparent gradient makes St draw the outer curve and clear the
+ * rounded interior in one Cairo texture. Keep that same drawing path
+ * through the style refresh when a held swipe enters Activities. */
+.workspace-thumbnails .workspace-thumbnail-indicator {
+    background-gradient-direction: vertical;
+    background-gradient-start: transparent;
+    background-gradient-end: transparent;
+}
