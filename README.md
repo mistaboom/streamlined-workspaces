@@ -68,6 +68,8 @@ gnome-extensions pack --force --extra-source=COPYING --extra-source=launches.js 
 
 With dynamic workspaces enabled, start on a workspace with a window. Swipe partway toward an empty neighbor and pause with three fingers on the touchpad. The Activities preview should hold its position. Slide back and release on your starting workspace to return to the desktop. Repeat the swipe and finish on the empty workspace to enter Activities.
 
+Watch the outline around the active workspace thumbnail at the top of Activities. Try a slow swipe and a quick flick in each direction, especially at 125% display scaling. The corners should stay rounded as the outline settles around the thumbnail.
+
 From there, start a new three-finger swipe back toward your windows. Pause halfway and check that the zoom holds still. Reverse and release on the empty workspace, then flick back quickly. Your original workspace should fill the screen and accept input immediately. Repeat at the other edge and try several quick round trips. Open Activities with Super and check that a horizontal swipe stays in Activities.
 
 To check window stacking, open two overlapping windows on one workspace and a window on its neighbor. Start swiping toward the occupied neighbor and hold. While it is held, have another window open on that workspace and raise one of the original windows. The original window previews should restack in the same order as their windows. A newly opened window appears when the swipe finishes.

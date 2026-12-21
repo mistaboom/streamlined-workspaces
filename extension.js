@@ -232,7 +232,12 @@ function isAppWindow(window) {
     return !window.skip_taskbar && !window.is_on_all_workspaces();
 }
 
-function watchLastWindow(launches, returnSwipe, holder) {
+function watchLastWindow(launches, returnSwipe, owner) {
+    // Shell can run pending redraws during logout, after destroying its UI.
+    // Retire the close hook and any queued overview entry with that UI.
+    const holder = new TransientSignalHolder(owner);
+    Main.layoutManager.uiGroup.connectObject('destroy', () => holder.destroy(), holder);
+
     const canOpen = (workspace, closing = null) =>
         workspace?.active && Main.actionMode === Shell.ActionMode.NORMAL &&
         !Main.layoutManager._startingUp && !Main.overview.visible &&
@@ -303,6 +308,44 @@ function guardWindowPreview(original) {
     };
 }
 
+function stabilizeThumbnailIndicator(box, signals) {
+    const indicator = box._indicator;
+    const redirect = indicator.offscreen_redirect;
+    const offset = indicator.translation_x;
+
+    // St paints the straight edges and the four rounded corners separately.
+    // Composite just the outline as one texture through the handoff to Shell.
+    indicator.offscreen_redirect = Clutter.OffscreenRedirect.ALWAYS;
+    signals.connectObject('destroy', () => {
+        indicator.offscreen_redirect = redirect;
+        indicator.translation_x = offset;
+    }, indicator);
+
+    const scale = Main.layoutManager.monitors[box._monitorIndex]?.geometry_scale;
+    if (!scale || Number.isInteger(scale))
+        return;
+
+    // At fractional scale, move by whole device pixels relative to the
+    // destination. The last preview frame then matches its exact resting
+    // position, even when the thumbnail itself starts between pixels.
+    const start = global.workspace_manager.get_active_workspace_index();
+    indicator.connectObject('notify::allocation', () => {
+        if (Main.overview.visible) {
+            indicator.translation_x = offset;
+            return;
+        }
+        const value = box._scrollAdjustment.value;
+        const index = value < start ? Math.floor(value) : Math.ceil(value);
+        const target = box._thumbnails[index];
+        if (!target?.has_allocation())
+            return;
+        const frame = indicator.get_allocation_box();
+        const cell = target.get_allocation_box();
+        const delta = (frame.x1 + frame.x2 - cell.x1 - cell.x2) / 2;
+        indicator.translation_x = offset + Math.round(delta * scale) / scale - delta;
+    }, signals);
+}
+
 // Let the desktop swipe drive Shell's window picker without taking its input
 // grab. Emitting overview::showing before landing would cancel that swipe.
 function previewActivities(holder) {
@@ -311,11 +354,20 @@ function previewActivities(holder) {
     const display = controls._workspacesDisplay;
     let opacities = null;
     let thumbnailBoxes = [];
+    let indicatorSignals = null;
+
+    function restoreIndicators() {
+        indicatorSignals?.destroy();
+        indicatorSignals = null;
+    }
+    overview.connectObject('hidden', restoreIndicators, holder);
+    holder.connect('destroy', restoreIndicators);
 
     function cancel() {
         if (!opacities)
             return;
 
+        restoreIndicators();
         for (const [group, opacity] of opacities)
             group.opacity = opacity;
         opacities = null;
@@ -352,8 +404,11 @@ function previewActivities(holder) {
             // now so its height doesn't change the workspace size at handoff.
             thumbnailBoxes = [controls._thumbnailsBox, ...display._workspacesViews.map(v => v._thumbnails)]
                 .filter(box => box && box._thumbnails.length === 0);
-            for (const box of thumbnailBoxes)
+            indicatorSignals = new TransientSignalHolder();
+            for (const box of thumbnailBoxes) {
+                stabilizeThumbnailIndicator(box, indicatorSignals);
                 box._createThumbnails();
+            }
 
             opacities = new Map(monitors.map(group => [group, group.opacity]));
             for (const group of monitors)
