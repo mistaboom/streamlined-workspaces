@@ -1,7 +1,7 @@
 {
   "uuid": "either-edge-workspaces@local",
   "name": "Streamlined Workspaces",
-  "description": "Launch apps where you choose. Swipe to an empty workspace to open Activities, then swipe back to return to your windows.\n\nThe top bar shows a pill for your current workspace and dots for other workspaces with windows. With dynamic workspaces, a dot stays visible while an app starts, and you have a free workspace at each end. The preview follows your fingers in both directions. A quick return swipe stops at your original workspace. Swipe away while an app starts and its window can still open where you launched it. A single three-finger swipe can dismiss Quick Settings or the calendar and switch workspaces. Window previews follow stacking changes during swipes, and Activities can reopen after a display change at login. With optional system-wide setup, the login screen opens the password prompt when it lists a single account.",
+  "description": "Launch apps where you choose. Swipe to an empty workspace to open Activities, then swipe back to return to your windows. Closing the last app window on your current workspace also opens Activities.\n\nThe top bar shows a pill for your current workspace and dots for other workspaces with windows. With dynamic workspaces, a dot stays visible while an app starts, and you have a free workspace at each end. The preview follows your fingers in both directions. A quick return swipe stops at your original workspace. Swipe away while an app starts and its window can still open where you launched it. A single three-finger swipe can dismiss Quick Settings or the calendar and switch workspaces. Window previews follow stacking changes during swipes, and Activities can reopen after a display change at login. With optional system-wide setup, the login screen opens the password prompt when it lists a single account.",
   "shell-version": [
     "48"
   ],
@@ -9,6 +9,6 @@
     "user",
     "gdm"
   ],
-  "version": 21,
+  "version": 22,
   "url": "https://github.com/mistaboom/streamlined-workspaces"
 }

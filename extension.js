@@ -227,6 +227,59 @@ function restoreLoginOverview(launches, holder) {
         }, startup);
 }
 
+function watchLastWindow(launches, holder) {
+    // Match the windows in the picker, excluding those pinned to every workspace.
+    const isAppWindow = window => !window.skip_taskbar && !window.is_on_all_workspaces();
+    const canOpen = (workspace, closing = null) =>
+        workspace?.active && Main.actionMode === Shell.ActionMode.NORMAL &&
+        !Main.layoutManager._startingUp && !Main.overview.visible &&
+        !Main.wm._workspaceAnimation._switchData &&
+        !workspace.list_windows().some(w => w !== closing && isAppWindow(w)) &&
+        ![...launches.pending].some(request => request.workspace === workspace);
+
+    // A workspace also emits window-removed on moves. Unmanaging is a real
+    // close and still provides the original workspace and the closing actor.
+    const signal = GObject.signal_lookup('unmanaging', Meta.Window);
+    const hook = GObject.signal_add_emission_hook(signal, 0, (_hint, [window]) => {
+        if (!isAppWindow(window))
+            return true;
+        const workspace = window.get_workspace();
+        const actor = window.get_compositor_private();
+        if (!actor || (!actor.visible && !window.minimized) || !canOpen(workspace, window))
+            return true;
+
+        const pending = new TransientSignalHolder(holder);
+        global.workspace_manager.connectObject('active-workspace-changed', () => {
+            // Removing an empty workspace to the left also changes the index.
+            if (!workspace.active)
+                pending.destroy();
+        }, pending);
+        workspace.connectObject('window-added', (_workspace, added) => {
+            if (isAppWindow(added))
+                pending.destroy();
+        }, pending);
+
+        // Showing Activities hides the desktop, so let the native close effect
+        // finish first. With animations off the actor dies before window removal.
+        actor.connectObject('destroy', () => {
+            const laters = global.compositor.get_laters();
+            let id = laters.add(Meta.LaterType.BEFORE_REDRAW, () => {
+                id = 0;
+                pending.destroy();
+                if (canOpen(workspace))
+                    Main.overview.show();
+                return GLib.SOURCE_REMOVE;
+            });
+            pending.connect('destroy', () => {
+                if (id)
+                    laters.remove(id);
+            });
+        }, pending);
+        return true;
+    });
+    holder.connect('destroy', () => GObject.signal_remove_emission_hook(signal, hook));
+}
+
 // A new window can cancel the preview before Mutter gives it an actor.
 // Shell 48 retries on idle, even if the view has already been destroyed.
 // Keep the same retry, but tie its lifetime to the workspace view.
@@ -654,6 +707,7 @@ export default class StreamlinedWorkspaces extends Extension {
             () => tracker._queueCheckWorkspaces());
         watchPanelMenus(this._signals);
         restoreLoginOverview(this._launches, this._signals);
+        watchLastWindow(this._launches, this._signals);
 
         const resumeCheck = () => {
             if (this._deferredCheck) {
