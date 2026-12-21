@@ -310,30 +310,19 @@ function guardWindowPreview(original) {
 
 function stabilizeThumbnailIndicator(box, signals) {
     const indicator = box._indicator;
-    const redirect = indicator.offscreen_redirect;
     const offset = indicator.translation_x;
+    const scale = Main.layoutManager.monitors[box._monitorIndex]?.geometry_scale ?? 1;
+    const start = global.workspace_manager.get_active_workspace_index();
 
-    // St paints the straight edges and the four rounded corners separately.
-    // Composite just the outline as one texture through the handoff to Shell.
-    indicator.offscreen_redirect = Clutter.OffscreenRedirect.ALWAYS;
+    // Keep St's native border. Redirecting it through a texture changes
+    // how the straight edges meet the corners at fractional scales.
     signals.connectObject('destroy', () => {
-        indicator.offscreen_redirect = redirect;
         indicator.translation_x = offset;
     }, indicator);
 
-    const scale = Main.layoutManager.monitors[box._monitorIndex]?.geometry_scale;
-    if (!scale || Number.isInteger(scale))
-        return;
-
-    // At fractional scale, move by whole device pixels relative to the
-    // destination. The last preview frame then matches its exact resting
-    // position, even when the thumbnail itself starts between pixels.
-    const start = global.workspace_manager.get_active_workspace_index();
+    // Only round travel, in device pixels, so each frame has the same
+    // subpixel alignment as the destination in the normal overview.
     indicator.connectObject('notify::allocation', () => {
-        if (Main.overview.visible) {
-            indicator.translation_x = offset;
-            return;
-        }
         const value = box._scrollAdjustment.value;
         const index = value < start ? Math.floor(value) : Math.ceil(value);
         const target = box._thumbnails[index];
@@ -360,8 +349,6 @@ function previewActivities(holder) {
         indicatorSignals?.destroy();
         indicatorSignals = null;
     }
-    overview.connectObject('hidden', restoreIndicators, holder);
-    holder.connect('destroy', restoreIndicators);
 
     function cancel() {
         if (!opacities)
@@ -425,6 +412,7 @@ function previewActivities(holder) {
             overview.show();
             return;
         }
+        restoreIndicators();
         opacities = null;
         thumbnailBoxes = [];
         // The desktop has activated the destination and released its clones.
