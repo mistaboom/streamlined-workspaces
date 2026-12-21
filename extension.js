@@ -308,31 +308,46 @@ function guardWindowPreview(original) {
     };
 }
 
-function stabilizeThumbnailIndicator(box, signals) {
+function thumbnailStrips(controls) {
+    const views = controls._workspacesDisplay._workspacesViews;
+    return [controls._thumbnailsBox, ...views.map(view => view._thumbnails)].filter(Boolean);
+}
+
+function revealThumbnails(box, state, owner) {
+    // Secondary strips can disappear during a monitor change.
+    const signals = new TransientSignalHolder(owner);
+    box.connectObject('destroy', () => signals.destroy(), signals);
+
     const indicator = box._indicator;
     const offset = indicator.translation_x;
-    const scale = Main.layoutManager.monitors[box._monitorIndex]?.geometry_scale ?? 1;
-    const start = global.workspace_manager.get_active_workspace_index();
+    const opacity = box.opacity;
 
-    // Keep St's native border. Redirecting it through a texture changes
-    // how the straight edges meet the corners at fractional scales.
-    signals.connectObject('destroy', () => {
-        indicator.translation_x = offset;
-    }, indicator);
+    // The gap between the large workspaces briefly exposes the strip before
+    // covering it again. Fade it in over the last fifth of the zoom, once
+    // the desktop clears the lower corners. Leave its layout untouched.
+    state.connectObject('notify::value', () => {
+        const t = Math.clamp((state.value - 0.8) / 0.2, 0, 1);
+        box.opacity = Math.round(255 * t * t * (3 - 2 * t));
+    }, signals);
 
-    // Only round travel, in device pixels, so each frame has the same
-    // subpixel alignment as the destination in the normal overview.
+    // Keep the native outline centered on its thumbnail throughout the
+    // fade. Otherwise the gap between thumbnails cuts into its inner edge.
     indicator.connectObject('notify::allocation', () => {
-        const value = box._scrollAdjustment.value;
-        const index = value < start ? Math.floor(value) : Math.ceil(value);
-        const target = box._thumbnails[index];
+        if (state.value === 1) {
+            indicator.translation_x = offset;
+            return;
+        }
+        const target = box._thumbnails[Math.round(box._scrollAdjustment.value)];
         if (!target?.has_allocation())
             return;
         const frame = indicator.get_allocation_box();
         const cell = target.get_allocation_box();
-        const delta = (frame.x1 + frame.x2 - cell.x1 - cell.x2) / 2;
-        indicator.translation_x = offset + Math.round(delta * scale) / scale - delta;
+        indicator.translation_x = offset + (cell.x1 + cell.x2 - frame.x1 - frame.x2) / 2;
     }, signals);
+    signals.connectObject('destroy', () => {
+        indicator.translation_x = offset;
+        box.opacity = opacity;
+    }, indicator);
 }
 
 // Let the desktop swipe drive Shell's window picker without taking its input
@@ -343,18 +358,18 @@ function previewActivities(holder) {
     const display = controls._workspacesDisplay;
     let opacities = null;
     let thumbnailBoxes = [];
-    let indicatorSignals = null;
+    let thumbnailSignals = null;
 
-    function restoreIndicators() {
-        indicatorSignals?.destroy();
-        indicatorSignals = null;
+    function restoreThumbnails() {
+        thumbnailSignals?.destroy();
+        thumbnailSignals = null;
     }
 
     function cancel() {
         if (!opacities)
             return;
 
-        restoreIndicators();
+        restoreThumbnails();
         for (const [group, opacity] of opacities)
             group.opacity = opacity;
         opacities = null;
@@ -389,11 +404,10 @@ function previewActivities(holder) {
             controls._stateAdjustment.gestureInProgress = true;
             // Shell normally builds these on "showing". Allocate the same strip
             // now so its height doesn't change the workspace size at handoff.
-            thumbnailBoxes = [controls._thumbnailsBox, ...display._workspacesViews.map(v => v._thumbnails)]
-                .filter(box => box && box._thumbnails.length === 0);
-            indicatorSignals = new TransientSignalHolder();
+            thumbnailBoxes = thumbnailStrips(controls).filter(box => box._thumbnails.length === 0);
+            thumbnailSignals = new TransientSignalHolder();
             for (const box of thumbnailBoxes) {
-                stabilizeThumbnailIndicator(box, indicatorSignals);
+                revealThumbnails(box, controls._stateAdjustment, thumbnailSignals);
                 box._createThumbnails();
             }
 
@@ -412,7 +426,7 @@ function previewActivities(holder) {
             overview.show();
             return;
         }
-        restoreIndicators();
+        restoreThumbnails();
         opacities = null;
         thumbnailBoxes = [];
         // The desktop has activated the destination and released its clones.
@@ -513,6 +527,8 @@ function watchReturnSwipe(hooks, resumeCheck, holder) {
             if (!targets.length)
                 return;
             tracking = new TransientSignalHolder(signals);
+            for (const box of thumbnailStrips(controls))
+                revealThumbnails(box, state, tracking);
             if (origin)
                 return;
 
